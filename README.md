@@ -24,7 +24,7 @@ Full write-up: [docs/REPORT.md](docs/REPORT.md) (architecture, rationale, threat
 | `lambdas/`, `statemachine/` | incident response code and Amazon States Language |
 | `policies/` | SCP and permission boundary JSON |
 | `.github/workflows/deploy.yml` | OIDC deploy, no stored keys |
-| `docs/screenshots/` | console and CLI evidence (24 images) |
+| `docs/screenshots/` | console and CLI evidence (26 images) |
 | `evidence/` | workflow logs for the OIDC success and the blocked-branch run |
 
 ## Deliverable index
@@ -40,6 +40,7 @@ Full write-up: [docs/REPORT.md](docs/REPORT.md) (architecture, rationale, threat
 | Config dashboard, remediation, Security Hub | screenshots 07, 08, 12, 13, 14 |
 | WAF rules, blocked requests, curl tests | screenshots 10, 11, 16, 17 |
 | KMS, S3 aws:kms, ALB HTTPS, certificate | screenshots 18 to 23 |
+| SNS proof (incident email, Security Hub HIGH and CRITICAL alerts) | screenshots 25, 26 |
 | Scenario 3 (unauthorized branch) | screenshot 24, `evidence/09_scenario3_oidc_unauthorized_branch.txt` |
 
 ## Reproduce

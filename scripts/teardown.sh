@@ -20,7 +20,7 @@ for o in json.load(sys.stdin) or []:
   done
   aws securityhub disable-security-hub 2>/dev/null || true
   aws inspector2 disable --account-ids "$PROD_ACCT" --resource-types EC2 >/dev/null 2>&1 || true
-  aws acm delete-certificate --certificate-arn "$(aws acm list-certificates --query "CertificateSummaryList[?DomainName=='$DOMAIN'].CertificateArn | [0]" --output text)" 2>/dev/null || true
+  aws acm delete-certificate --certificate-arn "$(aws acm list-certificates --includes keyTypes=RSA_2048,EC_prime256v1 --query "CertificateSummaryList[?DomainName=='$DOMAIN'].CertificateArn | [0]" --output text)" 2>/dev/null || true
   for b in $(aws s3api list-buckets --query "Buckets[?starts_with(Name,'cap8-')].Name" --output text); do aws s3 rb "s3://$b" --force 2>/dev/null || true; done )
 aws cloudtrail stop-logging --name cap8-org-trail 2>/dev/null || true
 aws cloudtrail delete-trail --name cap8-org-trail 2>/dev/null || true

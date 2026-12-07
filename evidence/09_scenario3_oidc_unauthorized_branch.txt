@@ -1,0 +1,24 @@
+deploy	Assume role with OIDC (no stored keys)	﻿2026-12-07T23:36:07.7700344Z ##[group]Run aws-actions/configure-aws-credentials@v4
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:07.7701038Z with:
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:07.7701479Z   role-to-assume: arn:aws:iam::917416280931:role/cap8-github-deploy
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:07.7702029Z   aws-region: us-east-1
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:07.7702409Z   role-session-name: gha-47945928386
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:07.7703076Z   audience: sts.amazonaws.com
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:07.7703496Z   output-env-credentials: true
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:07.7703884Z env:
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:07.7704202Z   AWS_REGION: us-east-1
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:07.7704571Z   PROD_ACCOUNT: 917416280931
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:07.7704945Z ##[endgroup]
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:08.1482654Z Assuming role with OIDC
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:08.3952043Z Assuming role with OIDC
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:08.5286858Z Assuming role with OIDC
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:08.7280689Z Assuming role with OIDC
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:09.0707546Z Assuming role with OIDC
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:09.8000750Z Assuming role with OIDC
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:09.8765252Z Assuming role with OIDC
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:12.3930262Z Assuming role with OIDC
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:15.1495027Z Assuming role with OIDC
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:20.6769746Z Assuming role with OIDC
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:36:41.9054822Z Assuming role with OIDC
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:37:16.4379878Z Assuming role with OIDC
+deploy	Assume role with OIDC (no stored keys)	2026-12-07T23:38:54.6424874Z ##[error]Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity

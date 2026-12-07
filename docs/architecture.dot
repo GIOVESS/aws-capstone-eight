@@ -1,0 +1,35 @@
+digraph cap8 {
+  rankdir=LR; compound=true; fontname="Candara"; bgcolor="white"; nodesep=0.35; ranksep=0.7;
+  node [shape=box, style="rounded,filled", fontname="Candara", fontsize=11, fillcolor="#E6F2F1", color="#0B3C49"];
+  edge [fontname="Candara", fontsize=9, color="#0B3C49"];
+
+  subgraph cluster_mgmt { label="Management account (394624472911)  Root > OUs"; style="rounded,filled"; fillcolor="#F4F9F9"; color="#0B3C49";
+    org [label="AWS Organizations\nall features"];
+    scp [label="SCP on Production OU\ndeny ec2:TerminateInstances\ndeny cloudtrail:StopLogging", fillcolor="#F6D77B"];
+    trail [label="Org CloudTrail\n(all accounts, all regions)"];
+    iamu [label="IAM user cap8-admin\n(AssumeRole only)"];
+    org -> scp [label="attached to Prod OU"];
+    org -> trail;
+  }
+  subgraph cluster_sec { label="Security OU: cap8-logarchive"; style="rounded,filled"; fillcolor="#F4F9F9"; color="#0B3C49";
+    logb [label="Central log bucket\nSSE, bucket policy\nfor CloudTrail"];
+  }
+  subgraph cluster_prod { label="Production OU: cap8-prod (917416280931)"; style="rounded,filled"; fillcolor="#FFFDF4"; color="#B8860B";
+    gh [label="GitHub Actions\nrepo GIOVESS/aws-capstone-eight\nbranch main", fillcolor="#FFFFFF"];
+    oidc [label="IAM OIDC provider\n+ role cap8-github-deploy\n(sub-restricted, no keys)"];
+    dev [label="DevOpsEngineer role\n+ permission boundary\n(deny S3 deletes)"];
+    gd [label="GuardDuty"]; insp [label="Inspector"]; cfg [label="AWS Config\nSSE-S3 rule + KMS rule\nSSM auto-remediation"]; sh [label="Security Hub\nFSBP"];
+    eb [label="EventBridge\nsev >= 7"]; sfn [label="Step Functions\nIR state machine", fillcolor="#F6D77B"];
+    lv [label="Lambda: validate"]; ll [label="Lambda: log to S3"]; li [label="Lambda: isolate EC2\nquarantine SG + tags"];
+    sns [label="SNS topic\nemail alerts"]; evb [label="S3 evidence bucket\n(SSE-KMS)"];
+    waf [label="WAFv2 Web ACL\nCommonRuleSet, SQLi,\nrate 100/5min/IP"]; alb [label="ALB\nHTTPS 443 + 80->443"]; ec2 [label="EC2 web app"]; wl [label="WAF logs\nCloudWatch (CMK)"];
+    kms [label="KMS CMK cap8-platform\nrotation 365d", fillcolor="#F6D77B"]; acm [label="ACM certificate\ncap8.giovannibwayo.site"];
+    gh -> oidc [label="OIDC token"]; oidc -> evb [style=invis];
+    gd -> eb; eb -> sfn; sfn -> lv -> ll -> li; ll -> evb; li -> ec2 [label="isolate"]; sfn -> sns;
+    gd -> sh; cfg -> sh; insp -> sh; sh -> eb [label="HIGH findings"]; eb -> sns;
+    cfg -> evb [style=invis];
+    waf -> alb -> ec2; waf -> wl; acm -> alb; kms -> evb; kms -> wl; kms -> ec2 [label="EBS"];
+  }
+  iamu -> dev [label="AssumeRole"]; trail -> logb [label="central logs"];
+  scp -> ec2 [style=dashed, label="overrides local IAM", constraint=false];
+}

@@ -17,8 +17,20 @@ source "$(dirname "$0")/lib.sh"
   say "Step Functions execution"
   aws stepfunctions describe-execution --execution-arn "$ARN" --query '{status:status,start:startDate,stop:stopDate}' --output table
   aws stepfunctions get-execution-history --execution-arn "$ARN" --query 'events[?contains(type,`StateEntered`)].stateEnteredEventDetails.name' --output text
-  say "Isolation output"
-  aws stepfunctions describe-execution --execution-arn "$ARN" --query 'output' --output text | python3 -c 'import sys,json;d=json.load(sys.stdin);print(json.dumps({"validation":d["validation"]["result"],"log":d["log"]["result"],"isolation":d["isolation"]["result"]},indent=2))'
+  say "State outputs (validation, log, isolation) and SNS publish result"
+  aws stepfunctions get-execution-history --execution-arn "$ARN" --max-results 200 --query 'events[?type==`TaskStateExited`].stateExitedEventDetails.[name,output]' --output text > /tmp/scn2_states.txt
+  python3 - <<'PY'
+import json
+for line in open('/tmp/scn2_states.txt'):
+    name, _, out = line.rstrip('\n').partition('\t')
+    d = json.loads(out)
+    if name == 'IsolateInstance':
+        for k in ('validation', 'log', 'isolation'):
+            r = d.get(k, {})
+            print(k + ':', json.dumps(r.get('result', r) if isinstance(r, dict) else r))
+    elif name == 'NotifySecurityTeam':
+        print('sns publish:', json.dumps({'MessageId': d.get('MessageId')}))
+PY
   say "Instance after: $INST"
   aws ec2 describe-instances --instance-ids "$INST" --query 'Reservations[0].Instances[0].[SecurityGroups[].GroupName,Tags[?starts_with(Key,`Isolat`)||Key==`SecurityStatus`].[Key,Value]]' --output text
   say "Evidence objects (SSE-KMS)"

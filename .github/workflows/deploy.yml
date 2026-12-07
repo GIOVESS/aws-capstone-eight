@@ -21,7 +21,7 @@ jobs:
       - name: Assume role with OIDC (no stored keys)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-arn: arn:aws:iam::${{ env.PROD_ACCOUNT }}:role/cap8-github-deploy
+          role-to-assume: arn:aws:iam::${{ env.PROD_ACCOUNT }}:role/cap8-github-deploy
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-${{ github.run_id }}
       - name: Who am I

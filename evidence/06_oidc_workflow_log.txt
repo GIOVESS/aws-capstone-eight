@@ -1,0 +1,59 @@
+Show OIDC claims (payload only)  ##[group]Run T=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+Show OIDC claims (payload only)  T=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+Show OIDC claims (payload only)  echo "$T" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq '{sub,aud,iss,repository,ref}'
+Show OIDC claims (payload only)  {
+Show OIDC claims (payload only)    "sub": "repo:GIOVESS@134738410/aws-capstone-eight@1487631668:ref:refs/heads/main",
+Show OIDC claims (payload only)    "aud": "sts.amazonaws.com",
+Show OIDC claims (payload only)    "iss": "https://token.actions.githubusercontent.com",
+Show OIDC claims (payload only)    "repository": "GIOVESS/aws-capstone-eight",
+Show OIDC claims (payload only)    "ref": "refs/heads/main"
+Show OIDC claims (payload only)  }
+Assume role with OIDC (no stored keys)  ##[group]Run aws-actions/configure-aws-credentials@v4
+Assume role with OIDC (no stored keys)    role-to-assume: arn:aws:iam::917416280931:role/cap8-github-deploy
+Assume role with OIDC (no stored keys)    aws-region: us-east-1
+Assume role with OIDC (no stored keys)    role-session-name: gha-47938947772
+Assume role with OIDC (no stored keys)    audience: sts.amazonaws.com
+Assume role with OIDC (no stored keys)    output-env-credentials: true
+Assume role with OIDC (no stored keys)  Assuming role with OIDC
+Assume role with OIDC (no stored keys)  Authenticated as assumedRoleId AROA5LGSFQNR3ISAZWZ2H:gha-47938947772
+Who am I  ##[group]Run aws sts get-caller-identity
+Who am I  aws sts get-caller-identity
+Who am I    AWS_DEFAULT_REGION: us-east-1
+Who am I    AWS_ACCESS_KEY_ID: ***
+Who am I    AWS_SECRET_ACCESS_KEY: ***
+Who am I    AWS_SESSION_TOKEN: ***
+Who am I  {
+Who am I      "UserId": "AROA5LGSFQNR3ISAZWZ2H:gha-47938947772",
+Who am I      "Account": "917416280931",
+Who am I      "Arn": "arn:aws:sts::917416280931:assumed-role/cap8-github-deploy/gha-47938947772"
+Who am I  }
+Deploy KMS-encrypted bucket  ##[group]Run aws cloudformation deploy \
+Deploy KMS-encrypted bucket  aws cloudformation deploy \
+Deploy KMS-encrypted bucket    --template-file deploy-demo/bucket.yaml \
+Deploy KMS-encrypted bucket    --stack-name cap8-deploy-demo \
+Deploy KMS-encrypted bucket    --no-fail-on-empty-changeset \
+Deploy KMS-encrypted bucket    --parameter-overrides KmsKeyArn=arn:aws:kms:${AWS_REGION}:${PROD_ACCOUNT}:alias/cap8-platform
+Deploy KMS-encrypted bucket    AWS_DEFAULT_REGION: us-east-1
+Deploy KMS-encrypted bucket    AWS_ACCESS_KEY_ID: ***
+Deploy KMS-encrypted bucket    AWS_SECRET_ACCESS_KEY: ***
+Deploy KMS-encrypted bucket    AWS_SESSION_TOKEN: ***
+Deploy KMS-encrypted bucket  
+Deploy KMS-encrypted bucket  Waiting for changeset to be created..
+Deploy KMS-encrypted bucket  Waiting for stack create/update to complete
+Deploy KMS-encrypted bucket  Successfully created/updated stack - cap8-deploy-demo
+Show result  ##[group]Run aws cloudformation describe-stacks --stack-name cap8-deploy-demo --query 'Stacks[0].[StackName,StackStatus,Outputs]' --output json
+Show result  aws cloudformation describe-stacks --stack-name cap8-deploy-demo --query 'Stacks[0].[StackName,StackStatus,Outputs]' --output json
+Show result    AWS_DEFAULT_REGION: us-east-1
+Show result    AWS_ACCESS_KEY_ID: ***
+Show result    AWS_SECRET_ACCESS_KEY: ***
+Show result    AWS_SESSION_TOKEN: ***
+Show result  [
+Show result      "cap8-deploy-demo",
+Show result      "CREATE_COMPLETE",
+Show result      [
+Show result          {
+Show result              "OutputKey": "BucketName",
+Show result              "OutputValue": "cap8-deploy-demo-917416280931"
+Show result          }
+Show result      ]
+Show result  ]

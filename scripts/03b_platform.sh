@@ -2,7 +2,7 @@
 # Deploy the prod platform: IAM governance, security core, application, then Security Hub and Inspector.
 source "$(dirname "$0")/lib.sh"
 ( assume "$PROD_ACCT" platform
-  CERT=$(aws acm list-certificates --query "CertificateSummaryList[?DomainName=='$DOMAIN'].CertificateArn | [0]" --output text)
+  CERT=$(aws acm list-certificates --includes keyTypes=RSA_2048,EC_prime256v1 --certificate-statuses ISSUED --query "CertificateSummaryList[?DomainName=='$DOMAIN'].CertificateArn | [0]" --output text)
   [ "$(aws acm describe-certificate --certificate-arn "$CERT" --query Certificate.Status --output text)" = ISSUED ] || { echo "certificate not ISSUED yet"; exit 1; }
 
   say "Stack 1/3: IAM governance (boundary, DevOpsEngineer, GitHub OIDC)"

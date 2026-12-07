@@ -7,11 +7,12 @@ source "$(dirname "$0")/lib.sh"
   INST=$(aws ec2 describe-instances --filters Name=tag:IsolationTarget,Values=true Name=instance-state-name,Values=running --query 'Reservations[0].Instances[0].InstanceId' --output text)
   say "Instance before: $INST"
   aws ec2 describe-instances --instance-ids "$INST" --query 'Reservations[0].Instances[0].[SecurityGroups[].GroupName,Tags[?Key==`SecurityStatus`].Value|[0]]' --output text
+  PREV=$(aws stepfunctions list-executions --state-machine-arn "$SM" --max-results 1 --query 'executions[0].executionArn' --output text)
   say "Generate GuardDuty sample finding (Backdoor:EC2/C&CActivity.B!DNS)"
   aws guardduty create-sample-findings --detector-id "$DET" --finding-types 'Backdoor:EC2/C&CActivity.B!DNS'
   for i in $(seq 1 30); do
     EX=$(aws stepfunctions list-executions --state-machine-arn "$SM" --max-results 1 --query 'executions[0].[executionArn,status]' --output text)
-    case "$EX" in *SUCCEEDED*|*FAILED*) break;; esac; sleep 10
+    case "$EX" in "$PREV"*) ;; *SUCCEEDED*|*FAILED*) break;; esac; sleep 10
   done
   ARN=$(echo "$EX" | cut -f1)
   say "Step Functions execution"

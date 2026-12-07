@@ -1,0 +1,254 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Capstone 8 prod application layer. EC2 web app behind an ALB with HTTPS (ACM), WAF, KMS-encrypted secret and logs.
+Parameters:
+  CertificateArn: {Type: String}
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: cap8-vpc}]
+  Igw:
+    Type: AWS::EC2::InternetGateway
+  IgwAttach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref Vpc, InternetGatewayId: !Ref Igw}
+  PublicA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags: [{Key: Name, Value: cap8-public-a}]
+  PublicB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.1.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags: [{Key: Name, Value: cap8-public-b}]
+  PublicRt:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Vpc}
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IgwAttach
+    Properties: {RouteTableId: !Ref PublicRt, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Igw}
+  RtA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PublicA, RouteTableId: !Ref PublicRt}
+  RtB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PublicB, RouteTableId: !Ref PublicRt}
+
+  AlbSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ALB ingress 80 and 443
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+  AppSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: App port from the ALB only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !Ref AlbSg}
+
+  AppSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: cap8/app-secret
+      Description: Application secret encrypted with the cap8 CMK
+      KmsKeyId: !ImportValue cap8-kms-key-arn
+      GenerateSecretString:
+        SecretStringTemplate: '{"user":"cap8app"}'
+        GenerateStringKey: password
+        PasswordLength: 24
+        ExcludePunctuation: true
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cap8-app-instance
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore]
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: sts:AssumeRole}
+      Policies:
+        - PolicyName: read-secret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - {Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: !Ref AppSecret}
+              - {Effect: Allow, Action: kms:Decrypt, Resource: !ImportValue cap8-kms-key-arn}
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {Roles: [!Ref InstanceRole]}
+  AppInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t3.micro
+      SubnetId: !Ref PublicA
+      SecurityGroupIds: [!Ref AppSg]
+      IamInstanceProfile: !Ref InstanceProfile
+      MetadataOptions: {HttpTokens: required}
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: 8, VolumeType: gp3, Encrypted: true, KmsKeyId: !ImportValue cap8-kms-key-arn}
+      Tags:
+        - {Key: Name, Value: cap8-app}
+        - {Key: IsolationTarget, Value: 'true'}
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          # Load the secret into the service environment (never printed, never written to the image)
+          SECRET=$(aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id ${AppSecret} --query SecretString --output text | python3 -c 'import sys,json;print(json.load(sys.stdin)["password"])')
+          install -m 600 /dev/null /etc/cap8.env
+          printf 'APP_SECRET=%s\n' "$SECRET" > /etc/cap8.env
+          mkdir -p /opt/cap8
+          cat > /opt/cap8/app.py <<'PY'
+          import html, json, os
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from urllib.parse import urlparse, parse_qs
+
+          class H(BaseHTTPRequestHandler):
+              def _send(self, code, body, ctype="text/html"):
+                  data = body.encode()
+                  self.send_response(code)
+                  self.send_header("Content-Type", ctype)
+                  self.send_header("Content-Length", str(len(data)))
+                  self.end_headers()
+                  self.wfile.write(data)
+
+              def do_GET(self):
+                  u = urlparse(self.path)
+                  q = parse_qs(u.query)
+                  if u.path == "/health":
+                      return self._send(200, "ok", "text/plain")
+                  if u.path == "/search":
+                      term = q.get("q", [""])[0]
+                      # Deliberately naive: the term is reflected and would be concatenated into SQL. WAF is the control.
+                      return self._send(200, f"<h1>Search</h1><p>Results for: {term}</p><!-- SELECT * FROM products WHERE name = '{term}' -->")
+                  if u.path == "/comment":
+                      return self._send(200, f"<h1>Comment</h1><p>{q.get('text', [''])[0]}</p>")
+                  info = {"app": "cap8-secure-platform", "secret_loaded": bool(os.environ.get("APP_SECRET")), "tls": "terminated at ALB"}
+                  return self._send(200, "<h1>Cap8 Secure Platform</h1><pre>" + html.escape(json.dumps(info, indent=2)) + "</pre><p>Try /search?q=shoes</p>")
+
+              def log_message(self, *a):
+                  pass
+
+          ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+          PY
+          cat > /etc/systemd/system/cap8.service <<'UNIT'
+          [Unit]
+          Description=cap8 demo app
+          After=network-online.target
+          [Service]
+          EnvironmentFile=/etc/cap8.env
+          ExecStart=/usr/bin/python3 /opt/cap8/app.py
+          Restart=always
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          systemctl daemon-reload
+          systemctl enable --now cap8.service
+
+  Alb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: cap8-alb
+      Scheme: internet-facing
+      Type: application
+      Subnets: [!Ref PublicA, !Ref PublicB]
+      SecurityGroups: [!Ref AlbSg]
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: cap8-tg
+      VpcId: !Ref Vpc
+      Protocol: HTTP
+      Port: 8080
+      TargetType: instance
+      Targets: [{Id: !Ref AppInstance}]
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref Alb
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates: [{CertificateArn: !Ref CertificateArn}]
+      DefaultActions: [{Type: forward, TargetGroupArn: !Ref TargetGroup}]
+  HttpRedirect:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref Alb
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: redirect
+          RedirectConfig: {Protocol: HTTPS, Port: '443', StatusCode: HTTP_301}
+
+  WafLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: aws-waf-logs-cap8
+      RetentionInDays: 30
+      KmsKeyId: !ImportValue cap8-kms-key-arn
+  WebAcl:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: cap8-web-acl
+      Scope: REGIONAL
+      DefaultAction: {Allow: {}}
+      VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: cap8-web-acl}
+      Rules:
+        - Name: rate-limit-100-per-5min
+          Priority: 1
+          Action: {Block: {}}
+          Statement:
+            RateBasedStatement: {Limit: 100, EvaluationWindowSec: 300, AggregateKeyType: IP}
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: cap8-rate-limit}
+        - Name: AWSManagedRulesCommonRuleSet
+          Priority: 10
+          OverrideAction: {None: {}}
+          Statement:
+            ManagedRuleGroupStatement: {VendorName: AWS, Name: AWSManagedRulesCommonRuleSet}
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: cap8-common}
+        - Name: AWSManagedRulesSQLiRuleSet
+          Priority: 20
+          OverrideAction: {None: {}}
+          Statement:
+            ManagedRuleGroupStatement: {VendorName: AWS, Name: AWSManagedRulesSQLiRuleSet}
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: cap8-sqli}
+  WebAclAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    DependsOn: [HttpsListener, HttpRedirect]
+    Properties:
+      ResourceArn: !Ref Alb
+      WebACLArn: !GetAtt WebAcl.Arn
+  WafLogging:
+    Type: AWS::WAFv2::LoggingConfiguration
+    Properties:
+      ResourceArn: !GetAtt WebAcl.Arn
+      LogDestinationConfigs: [!GetAtt WafLogGroup.Arn]
+Outputs:
+  AlbDnsName: {Value: !GetAtt Alb.DNSName}
+  WebAclArn: {Value: !GetAtt WebAcl.Arn}
+  InstanceId: {Value: !Ref AppInstance}

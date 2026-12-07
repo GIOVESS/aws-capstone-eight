@@ -1,0 +1,14 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyTerminateInstancesAndStopLogging",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:TerminateInstances",
+        "cloudtrail:StopLogging"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

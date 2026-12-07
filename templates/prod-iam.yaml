@@ -1,0 +1,102 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Capstone 8 prod account IAM governance. Permission boundary, DevOpsEngineer role, GitHub OIDC federation.
+Parameters:
+  GitHubRepo: {Type: String, Default: GIOVESS/aws-capstone-eight}
+  GitHubBranch: {Type: String, Default: main}
+Resources:
+  BoundaryPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: cap8-destructive-s3-boundary
+      Description: Permission boundary. Everything is allowed except destructive S3 actions and removing the boundary.
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Sid: AllowEverythingElse, Effect: Allow, Action: '*', Resource: '*'}
+          - Sid: DenyDestructiveS3
+            Effect: Deny
+            Action: [s3:DeleteBucket, s3:DeleteObject, s3:DeleteObjectVersion, s3:DeleteBucketPolicy]
+            Resource: '*'
+          - Sid: DenyBoundaryRemoval
+            Effect: Deny
+            Action:
+              - iam:DeleteRolePermissionsBoundary
+              - iam:PutRolePermissionsBoundary
+              - iam:DeleteUserPermissionsBoundary
+              - iam:PutUserPermissionsBoundary
+            Resource: '*'
+  DevOpsEngineer:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: DevOpsEngineer
+      PermissionsBoundary: !Ref BoundaryPolicy
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/PowerUserAccess]
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'}
+            Action: sts:AssumeRole
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      ThumbprintList:
+        - 6938fd4d98bab03faadb97b34396831e3780aea1
+        - 1c58a3a8518e8759bf075b76b750d4f2df264fcd
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cap8-github-deploy
+      PermissionsBoundary: !Ref BoundaryPolicy
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Federated: !GetAtt GitHubOidcProvider.Arn}
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/${GitHubBranch}
+      Policies:
+        - PolicyName: deploy-demo-stack
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Stack
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:GetTemplate
+                Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cap8-deploy-demo/*
+              - Sid: TemplateSummary
+                Effect: Allow
+                Action: cloudformation:GetTemplateSummary
+                Resource: '*'
+              - Sid: DemoBucket
+                Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:PutBucket*
+                  - s3:GetBucket*
+                  - s3:PutEncryptionConfiguration
+                  - s3:GetEncryptionConfiguration
+                  - s3:ListBucket
+                Resource: !Sub arn:aws:s3:::cap8-deploy-demo-${AWS::AccountId}
+              - Sid: KeyUse
+                Effect: Allow
+                Action: [kms:DescribeKey, kms:GenerateDataKey, kms:Decrypt]
+                Resource: !Sub arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*
+Outputs:
+  BoundaryPolicyArn: {Value: !Ref BoundaryPolicy}
+  DevOpsEngineerRoleArn: {Value: !GetAtt DevOpsEngineer.Arn}
+  GitHubDeployRoleArn: {Value: !GetAtt GitHubDeployRole.Arn}

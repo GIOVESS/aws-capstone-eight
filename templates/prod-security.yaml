@@ -1,0 +1,391 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Capstone 8 prod account security core. KMS CMK, evidence bucket, SNS, GuardDuty, Config with auto-remediation, Step Functions incident response.
+Parameters:
+  AlertEmail: {Type: String}
+Resources:
+  # ---------------------------------------------------------------- KMS
+  PlatformKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: cap8 platform CMK (S3, logs, secrets, Lambda environment)
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AccountAdministration
+            Effect: Allow
+            Principal: {AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'}
+            Action: 'kms:*'
+            Resource: '*'
+          - Sid: CloudWatchLogsUse
+            Effect: Allow
+            Principal: {Service: !Sub 'logs.${AWS::Region}.amazonaws.com'}
+            Action: [kms:Encrypt, kms:Decrypt, kms:ReEncrypt*, kms:GenerateDataKey*, kms:DescribeKey]
+            Resource: '*'
+            Condition:
+              ArnLike:
+                kms:EncryptionContext:aws:logs:arn: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:*'
+  PlatformKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/cap8-platform
+      TargetKeyId: !Ref PlatformKey
+
+  # ---------------------------------------------------------------- Notifications
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: cap8-security-alerts
+      Subscription:
+        - {Protocol: email, Endpoint: !Ref AlertEmail}
+  AlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref AlertTopic]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EventBridgePublish
+            Effect: Allow
+            Principal: {Service: events.amazonaws.com}
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+
+  # ---------------------------------------------------------------- Buckets
+  EvidenceBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub cap8-ir-evidence-${AWS::AccountId}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault: {SSEAlgorithm: 'aws:kms', KMSMasterKeyID: !GetAtt PlatformKey.Arn}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      VersioningConfiguration: {Status: Enabled}
+  ConfigBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub cap8-config-${AWS::AccountId}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault: {SSEAlgorithm: 'aws:kms', KMSMasterKeyID: !GetAtt PlatformKey.Arn}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+  ConfigBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ConfigBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ConfigAclCheck
+            Effect: Allow
+            Principal: {Service: config.amazonaws.com}
+            Action: [s3:GetBucketAcl, s3:ListBucket]
+            Resource: !GetAtt ConfigBucket.Arn
+          - Sid: ConfigWrite
+            Effect: Allow
+            Principal: {Service: config.amazonaws.com}
+            Action: s3:PutObject
+            Resource: !Sub '${ConfigBucket.Arn}/AWSLogs/${AWS::AccountId}/Config/*'
+            Condition:
+              StringEquals: {s3:x-amz-acl: bucket-owner-full-control}
+
+  # ---------------------------------------------------------------- GuardDuty
+  Detector:
+    Type: AWS::GuardDuty::Detector
+    Properties:
+      Enable: true
+      FindingPublishingFrequency: FIFTEEN_MINUTES
+
+  # ---------------------------------------------------------------- AWS Config
+  ConfigRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cap8-config-recorder
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AWS_ConfigRole]
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: config.amazonaws.com}, Action: sts:AssumeRole}
+      Policies:
+        - PolicyName: deliver
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - {Effect: Allow, Action: s3:PutObject, Resource: !Sub '${ConfigBucket.Arn}/AWSLogs/${AWS::AccountId}/Config/*'}
+              - {Effect: Allow, Action: s3:GetBucketAcl, Resource: !GetAtt ConfigBucket.Arn}
+              - {Effect: Allow, Action: [kms:GenerateDataKey, kms:Decrypt], Resource: !GetAtt PlatformKey.Arn}
+  Recorder:
+    Type: AWS::Config::ConfigurationRecorder
+    Properties:
+      Name: default
+      RoleARN: !GetAtt ConfigRole.Arn
+      RecordingGroup: {AllSupported: true, IncludeGlobalResourceTypes: true}
+  DeliveryChannel:
+    Type: AWS::Config::DeliveryChannel
+    Properties:
+      Name: default
+      S3BucketName: !Ref ConfigBucket
+      ConfigSnapshotDeliveryProperties: {DeliveryFrequency: TwentyFour_Hours}
+    DependsOn: ConfigBucketPolicy
+  RemediationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cap8-config-remediation
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: ssm.amazonaws.com}, Action: sts:AssumeRole}
+      Policies:
+        - PolicyName: fix-s3-encryption
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - {Effect: Allow, Action: [s3:PutEncryptionConfiguration, s3:GetEncryptionConfiguration], Resource: 'arn:aws:s3:::*'}
+              - {Effect: Allow, Action: [kms:GenerateDataKey, kms:Decrypt, kms:DescribeKey], Resource: !GetAtt PlatformKey.Arn}
+  EnforceKmsDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      Name: cap8-EnforceS3KmsEncryption
+      DocumentType: Automation
+      DocumentFormat: YAML
+      Content:
+        schemaVersion: '0.3'
+        description: Set default encryption of an S3 bucket to the cap8 KMS CMK.
+        assumeRole: '{{ AutomationAssumeRole }}'
+        parameters:
+          AutomationAssumeRole: {type: String}
+          BucketName: {type: String}
+          KmsKeyArn: {type: String}
+        mainSteps:
+          - name: PutEncryption
+            action: aws:executeAwsApi
+            inputs:
+              Service: s3
+              Api: PutBucketEncryption
+              Bucket: '{{ BucketName }}'
+              ServerSideEncryptionConfiguration:
+                Rules:
+                  - ApplyServerSideEncryptionByDefault:
+                      SSEAlgorithm: 'aws:kms'
+                      KMSMasterKeyID: '{{ KmsKeyArn }}'
+                    BucketKeyEnabled: true
+  S3SseRule:
+    Type: AWS::Config::ConfigRule
+    DependsOn: Recorder
+    Properties:
+      ConfigRuleName: s3-bucket-server-side-encryption-enabled
+      Source: {Owner: AWS, SourceIdentifier: S3_BUCKET_SERVER_SIDE_ENCRYPTION_ENABLED}
+      Scope: {ComplianceResourceTypes: ['AWS::S3::Bucket']}
+  S3KmsRule:
+    Type: AWS::Config::ConfigRule
+    DependsOn: Recorder
+    Properties:
+      ConfigRuleName: s3-default-encryption-kms
+      Source: {Owner: AWS, SourceIdentifier: S3_DEFAULT_ENCRYPTION_KMS}
+      Scope: {ComplianceResourceTypes: ['AWS::S3::Bucket']}
+  RemediateSse:
+    Type: AWS::Config::RemediationConfiguration
+    Properties:
+      ConfigRuleName: !Ref S3SseRule
+      TargetType: SSM_DOCUMENT
+      TargetId: !Ref EnforceKmsDocument
+      Automatic: true
+      MaximumAutomaticAttempts: 3
+      RetryAttemptSeconds: 60
+      Parameters:
+        AutomationAssumeRole: {StaticValue: {Values: [!GetAtt RemediationRole.Arn]}}
+        KmsKeyArn: {StaticValue: {Values: [!GetAtt PlatformKey.Arn]}}
+        BucketName: {ResourceValue: {Value: RESOURCE_ID}}
+
+  RemediateKms:
+    Type: AWS::Config::RemediationConfiguration
+    Properties:
+      ConfigRuleName: !Ref S3KmsRule
+      TargetType: SSM_DOCUMENT
+      TargetId: !Ref EnforceKmsDocument
+      Automatic: true
+      MaximumAutomaticAttempts: 3
+      RetryAttemptSeconds: 60
+      Parameters:
+        AutomationAssumeRole: {StaticValue: {Values: [!GetAtt RemediationRole.Arn]}}
+        KmsKeyArn: {StaticValue: {Values: [!GetAtt PlatformKey.Arn]}}
+        BucketName: {ResourceValue: {Value: RESOURCE_ID}}
+
+  # ---------------------------------------------------------------- Incident response
+  LambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cap8-ir-lambda
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: sts:AssumeRole}
+      Policies:
+        - PolicyName: ir
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - {Effect: Allow, Action: s3:PutObject, Resource: !Sub '${EvidenceBucket.Arn}/findings/*'}
+              - {Effect: Allow, Action: [kms:GenerateDataKey, kms:Decrypt], Resource: !GetAtt PlatformKey.Arn}
+              - Effect: Allow
+                Action:
+                  - ec2:DescribeInstances
+                  - ec2:DescribeSecurityGroups
+                  - ec2:CreateSecurityGroup
+                  - ec2:RevokeSecurityGroupEgress
+                  - ec2:ModifyInstanceAttribute
+                  - ec2:CreateTags
+                Resource: '*'
+  ValidateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: /aws/lambda/cap8-ir-validate, RetentionInDays: 14, KmsKeyId: !GetAtt PlatformKey.Arn}
+  LogLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: /aws/lambda/cap8-ir-log, RetentionInDays: 14, KmsKeyId: !GetAtt PlatformKey.Arn}
+  IsolateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: /aws/lambda/cap8-ir-isolate, RetentionInDays: 14, KmsKeyId: !GetAtt PlatformKey.Arn}
+  ValidateFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ValidateLogGroup
+    Properties:
+      FunctionName: cap8-ir-validate
+      Runtime: python3.13
+      Handler: handler.lambda_handler
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 15
+      Code: ../lambdas/validate_finding/
+      LoggingConfig: {LogGroup: /aws/lambda/cap8-ir-validate}
+  LogFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: LogLogGroup
+    Properties:
+      FunctionName: cap8-ir-log
+      Runtime: python3.13
+      Handler: handler.lambda_handler
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 30
+      KmsKeyArn: !GetAtt PlatformKey.Arn
+      Environment:
+        Variables:
+          EVIDENCE_BUCKET: !Ref EvidenceBucket
+          KMS_KEY_ARN: !GetAtt PlatformKey.Arn
+      Code: ../lambdas/log_finding/
+      LoggingConfig: {LogGroup: /aws/lambda/cap8-ir-log}
+  IsolateFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: IsolateLogGroup
+    Properties:
+      FunctionName: cap8-ir-isolate
+      Runtime: python3.13
+      Handler: handler.lambda_handler
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 60
+      Code: ../lambdas/isolate_instance/
+      LoggingConfig: {LogGroup: /aws/lambda/cap8-ir-isolate}
+  StateMachineLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: /aws/vendedlogs/cap8-incident-response, RetentionInDays: 30, KmsKeyId: !GetAtt PlatformKey.Arn}
+  StateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cap8-ir-statemachine
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: states.amazonaws.com}, Action: sts:AssumeRole}
+      Policies:
+        - PolicyName: run
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: [!GetAtt ValidateFunction.Arn, !GetAtt LogFunction.Arn, !GetAtt IsolateFunction.Arn]
+              - {Effect: Allow, Action: sns:Publish, Resource: !Ref AlertTopic}
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogDelivery
+                  - logs:GetLogDelivery
+                  - logs:UpdateLogDelivery
+                  - logs:DeleteLogDelivery
+                  - logs:ListLogDeliveries
+                  - logs:PutResourcePolicy
+                  - logs:DescribeResourcePolicies
+                  - logs:DescribeLogGroups
+                Resource: '*'
+  IncidentStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: cap8-incident-response
+      RoleArn: !GetAtt StateMachineRole.Arn
+      DefinitionS3Location: ../statemachine/incident-response.asl.json
+      DefinitionSubstitutions:
+        ValidateFunctionArn: !GetAtt ValidateFunction.Arn
+        LogFunctionArn: !GetAtt LogFunction.Arn
+        IsolateFunctionArn: !GetAtt IsolateFunction.Arn
+        TopicArn: !Ref AlertTopic
+      LoggingConfiguration:
+        Level: ALL
+        IncludeExecutionData: true
+        Destinations:
+          - CloudWatchLogsLogGroup: {LogGroupArn: !GetAtt StateMachineLogGroup.Arn}
+  EventsInvokeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cap8-events-start-ir
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: events.amazonaws.com}, Action: sts:AssumeRole}
+      Policies:
+        - PolicyName: start
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - {Effect: Allow, Action: 'states:StartExecution', Resource: !Ref IncidentStateMachine}
+  GuardDutyRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: cap8-guardduty-high
+      Description: High severity GuardDuty findings start the incident response workflow
+      EventPattern:
+        source: [aws.guardduty]
+        detail-type: [GuardDuty Finding]
+        detail:
+          severity: [{numeric: ['>=', 7]}]
+      Targets:
+        - Id: ir-state-machine
+          Arn: !Ref IncidentStateMachine
+          RoleArn: !GetAtt EventsInvokeRole.Arn
+  SecurityHubRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: cap8-securityhub-high
+      Description: High and critical Security Hub findings go to SNS
+      EventPattern:
+        source: [aws.securityhub]
+        detail-type: [Security Hub Findings - Imported]
+        detail:
+          findings:
+            Severity: {Label: [HIGH, CRITICAL]}
+            Workflow: {Status: [NEW]}
+      Targets:
+        - Id: sns
+          Arn: !Ref AlertTopic
+          InputTransformer:
+            InputPathsMap:
+              sev: $.detail.findings[0].Severity.Label
+              title: $.detail.findings[0].Title
+              res: $.detail.findings[0].Resources[0].Id
+              acct: $.account
+            InputTemplate: '"Security Hub <sev> finding in account <acct>: <title> (resource <res>)"'
+Outputs:
+  KmsKeyArn: {Value: !GetAtt PlatformKey.Arn, Export: {Name: cap8-kms-key-arn}}
+  TopicArn: {Value: !Ref AlertTopic, Export: {Name: cap8-alert-topic-arn}}
+  EvidenceBucket: {Value: !Ref EvidenceBucket}
+  StateMachineArn: {Value: !Ref IncidentStateMachine}
+  DetectorId: {Value: !Ref Detector}

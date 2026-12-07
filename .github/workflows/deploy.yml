@@ -1,0 +1,37 @@
+name: deploy-via-oidc
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['deploy-demo/**', '.github/workflows/deploy.yml']
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  PROD_ACCOUNT: '917416280931'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assume role with OIDC (no stored keys)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-arn: arn:aws:iam::${{ env.PROD_ACCOUNT }}:role/cap8-github-deploy
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-${{ github.run_id }}
+      - name: Who am I
+        run: aws sts get-caller-identity
+      - name: Deploy KMS-encrypted bucket
+        run: |
+          aws cloudformation deploy \
+            --template-file deploy-demo/bucket.yaml \
+            --stack-name cap8-deploy-demo \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides KmsKeyArn=arn:aws:kms:${AWS_REGION}:${PROD_ACCOUNT}:alias/cap8-platform
+      - name: Show result
+        run: aws cloudformation describe-stacks --stack-name cap8-deploy-demo --query 'Stacks[0].[StackName,StackStatus,Outputs]' --output json

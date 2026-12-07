@@ -1,0 +1,69 @@
+{
+  "Comment": "Capstone 8 incident response: validate, record evidence, isolate, notify.",
+  "StartAt": "ValidateFinding",
+  "States": {
+    "ValidateFinding": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${ValidateFunctionArn}", "Payload.$": "$"},
+      "ResultSelector": {"result.$": "$.Payload"},
+      "ResultPath": "$.validation",
+      "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyFailure"}],
+      "Next": "IsHighSeverity"
+    },
+    "IsHighSeverity": {
+      "Type": "Choice",
+      "Choices": [{"Variable": "$.validation.result.valid", "BooleanEquals": true, "Next": "PrepareEvidence"}],
+      "Default": "IgnoredBelowThreshold"
+    },
+    "IgnoredBelowThreshold": {"Type": "Succeed"},
+    "PrepareEvidence": {
+      "Type": "Pass",
+      "Parameters": {"event.$": "$", "validation.$": "$.validation"},
+      "ResultPath": "$.evidenceInput",
+      "Next": "LogFinding"
+    },
+    "LogFinding": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${LogFunctionArn}", "Payload.$": "$.evidenceInput"},
+      "ResultSelector": {"result.$": "$.Payload"},
+      "ResultPath": "$.log",
+      "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyFailure"}],
+      "Next": "IsolateInstance"
+    },
+    "IsolateInstance": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${IsolateFunctionArn}", "Payload.$": "$"},
+      "ResultSelector": {"result.$": "$.Payload"},
+      "ResultPath": "$.isolation",
+      "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 2, "MaxAttempts": 2, "BackoffRate": 2}],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyFailure"}],
+      "Next": "NotifySecurityTeam"
+    },
+    "NotifySecurityTeam": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${TopicArn}",
+        "Subject": "cap8 SECURITY INCIDENT: GuardDuty high severity finding",
+        "Message.$": "States.Format('Finding: {}\nType: {}\nSeverity: {}\nInstance: {}\nAutomated action: {}\nEvidence: s3://{}/{}', $.validation.result.findingId, $.validation.result.type, $.validation.result.severity, $.isolation.result.instanceId, $.isolation.result.action, $.log.result.bucket, $.log.result.key)"
+      },
+      "End": true
+    },
+    "NotifyFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${TopicArn}",
+        "Subject": "cap8 incident response workflow FAILED",
+        "Message.$": "States.JsonToString($.error)"
+      },
+      "Next": "WorkflowFailed"
+    },
+    "WorkflowFailed": {"Type": "Fail", "Error": "IncidentResponseFailed", "Cause": "See the error captured in the execution history"}
+  }
+}

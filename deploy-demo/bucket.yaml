@@ -1,0 +1,22 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Resource deployed by the GitHub Actions OIDC pipeline. KMS-encrypted S3 bucket.
+Parameters:
+  KmsKeyArn: {Type: String}
+Resources:
+  DemoBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub cap8-deploy-demo-${AWS::AccountId}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault: {SSEAlgorithm: 'aws:kms', KMSMasterKeyID: !Ref KmsKeyArn}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - {Key: DeployedBy, Value: github-actions-oidc}
+Outputs:
+  BucketName: {Value: !Ref DemoBucket}

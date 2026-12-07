@@ -3,6 +3,8 @@ Description: Capstone 8 prod account IAM governance. Permission boundary, DevOps
 Parameters:
   GitHubRepo: {Type: String, Default: GIOVESS/aws-capstone-eight}
   GitHubBranch: {Type: String, Default: main}
+  GitHubOwnerId: {Type: String, Default: '134738410'}
+  GitHubRepoId: {Type: String, Default: '1487631668'}
 Resources:
   BoundaryPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -61,7 +63,12 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/${GitHubBranch}
+                token.actions.githubusercontent.com:sub:
+                  - !Sub repo:${GitHubRepo}:ref:refs/heads/${GitHubBranch}
+                  - !Sub
+                    - repo:${Owner}@${GitHubOwnerId}/${Name}@${GitHubRepoId}:ref:refs/heads/${GitHubBranch}
+                    - Owner: !Select [0, !Split ['/', !Ref GitHubRepo]]
+                      Name: !Select [1, !Split ['/', !Ref GitHubRepo]]
       Policies:
         - PolicyName: deploy-demo-stack
           PolicyDocument:
